@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="ar">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>لعبة السيارات - نَمط سونيك (لهجة أردنية)</title>
+  <style>
+    :root{ --bg:#87ceeb; --ground:#4b2e0f; --accent:#ffcc00 }
+    html,body{ height:100%; margin:0; font-family: 'Segoe UI', Tahoma, sans-serif; direction:rtl }
+    #gameWrap{ display:flex; flex-direction:column; height:100vh; background:linear-gradient(#b3e5ff, var(--bg)); }
+    header{ padding:8px 12px; display:flex; justify-content:space-between; align-items:center }
+    header h1{ margin:0; font-size:16px }
+    #hud{ display:flex; gap:10px; align-items:center }
+    #canvas{ background:transparent; width:100%; height:calc(100% - 88px); touch-action:none }
+    .controls{ display:flex; gap:8px }
+    button{ padding:8px 12px; border-radius:8px; border:0; background:#fff8; backdrop-filter:blur(6px) }
+    #startPanel{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center }
+    .panel{ background:rgba(255,255,255,0.9); padding:18px; border-radius:12px; text-align:center; min-width:260px }
+    .panel h2{ margin:0 0 10px 0 }
+    .small{ font-size:13px; color:#444 }
+    #touchPad{ position:fixed; bottom:14px; left:14px; display:none }
+    #touchPad button{ width:60px; height:60px; border-radius:50% }
+    #boostBtn{ position:fixed; bottom:14px; right:14px; display:none }
+    footer{ padding:6px 12px; font-size:12px; color:#333 }
+    /* responsive */
+    @media (max-width:800px){ #touchPad, #boostBtn{ display:block } }
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <header>
+      <h1>سباق السيارات — بنكهة سونيك... بس سيارات!</h1>
+      <div id="hud">
+        <div class="small">حلقات: <span id="score">0</span></div>
+        <div class="small">أفضل نتيجة: <span id="best">0</span></div>
+        <div class="small">سرعة: <span id="spd">0</span></div>
+      </div>
+    </header>
+
+    <div style="position:relative;flex:1">
+      <canvas id="canvas"></canvas>
+
+      <!-- Start / Pause Panel -->
+      <div id="startPanel">
+        <div class="panel">
+          <h2>يلا نبلش؟</h2>
+          <p class="small">التحكم: سهم يمين/شمال للحركة، مسافة للقفز، زر المسافة أو هِنا للبوست</p>
+          <div style="margin-top:12px;display:flex;gap:8px;justify-content:center">
+            <button id="btnStart">ابدأ اللعب</button>
+            <button id="btnHelp">كيف نلعب؟</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- mobile touch controls -->
+      <div id="touchPad">
+        <button id="leftBtn">◀</button>
+        <button id="rightBtn">▶</button>
+      </div>
+      <div id="boostBtn">
+        <button id="btnBoost">بوست</button>
+      </div>
+
+    </div>
+
+    <footer>صُنعت بواسطتك — إذا بدك أعدل أي شي باللعبة بلغني</footer>
+  </div>
+
+  <script>
+  // لعبة جانبية (side-scroller) بسيطة - نَمَط سريع مثل سونيك بس بالسيارة.
+  // مكتوبة بـ Vanila JS و canvas وتدعم اللمس ولوحة المفاتيح.
+
+  (function(){
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    let W = 800, H = 450;
+    function resize(){
+      const ratio = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(600, rect.width) * ratio;
+      canvas.height = Math.max(300, rect.height) * ratio;
+      ctx.setTransform(ratio,0,0,ratio,0,0);
+      W = canvas.width / ratio; H = canvas.height / ratio;
+    }
+    window.addEventListener('resize', resize);
+    // setup
+    const startPanel = document.getElementById('startPanel');
+    const btnStart = document.getElementById('btnStart');
+    const btnHelp = document.getElementById('btnHelp');
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const spdEl = document.getElementById('spd');
+
+    let game = null;
+
+    class Car{
+      constructor(){
+        this.x = 150; this.y = 0; this.w = 70; this.h = 34;
+        this.vx = 0; this.vy = 0;
+        this.onGround = false; this.angle = 0;
+        this.color = '#ff3d00';
+      }
+      update(dt, input, world){
+        // basic physics
+        const acc = input.right ? 1200 : input.left ? -600 : -80;
+        this.vx += acc * dt;
+        // friction limit
+        if(!input.right && !input.left){ this.vx *= 0.995; }
+        // clamp
+        if(this.vx > world.maxSpeed) this.vx = world.maxSpeed;
+        if(this.vx < -200) this.vx = -200;
+
+        // jump
+        if(input.jump && this.onGround){ this.vy = -650; this.onGround = false; }
+
+        // gravity
+        this.vy += world.gravity * dt;
+
+        // boost
+        if(input.boost && world.boostEnergy>0){ this.vx += 1500 * dt; world.boostEnergy -= 300 * dt; }
+        else { world.boostEnergy = Math.min(world.boostMax, world.boostEnergy + 80*dt); }
+
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+
+        // ground collision (simple)
+        if(this.y + this.h/2 > world.groundY){ this.y = world.groundY - this.h/2; this.vy = 0; this.onGround = true; }
+        this.angle = Math.atan2(this.vy, Math.max(1,this.vx))*0.2;
+      }
+      draw(ctx){
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle);
+        // body
+        roundRect(ctx, -this.w/2, -this.h/2, this.w, this.h, 8, this.color);
+        // wheels
+        circle(ctx, -this.w*0.25, this.h*0.35, 10, '#111');
+        circle(ctx, this.w*0.25, this.h*0.35, 10, '#111');
+        ctx.restore();
+      }
+    }
+
+    // small utility draw fns
+    function roundRect(ctx,x,y,w,h,r,fill){ ctx.fillStyle=fill; ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); ctx.fill(); }
+    function circle(ctx,x,y,r,fill){ ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill(); }
+
+    // game world
+    class World{
+      constructor(){
+        this.gravity = 1800;
+        this.groundY = H - 80;
+        this.maxSpeed = 1400; // px/s
+        this.cameraX = 0;
+        this.segments = []; // terrain segments
+
+        this.obstacles = [];
+        this.rings = [];
+
+        this.distance = 0;
+        this.spawnTimer = 0;
+
+        this.boostMax = 100;
+        this.boostEnergy = this.boostMax;
+
+        this.parallax = [0.2,0.5,0.9];
+      }
+
+      generateSegment(x){
+        // create simple hills
+        const length = 800 + Math.random()*1400;
+        const amp = 30 + Math.random()*120;
+        const seg = {x, length, amp};
+        this.segments.push(seg);
+        // spawn rings and obstacles
+        for(let i=0;i<Math.floor(length/120);i++){
+          if(Math.random() < 0.7){ this.rings.push({x: x + 60 + i*120 + Math.random()*40, y: this.groundY - 90 - Math.random()*80, taken:false}); }
+          if(Math.random() < 0.2){ this.obstacles.push({x: x + 200 + i*150 + Math.random()*200, w:40, h:40}); }
+        }
+      }
+
+      ensureSegments(camX){
+        while(this.segments.length === 0 || this.segments[this.segments.length-1].x + this.segments[this.segments.length-1].length < camX + W*2){
+          const startX = (this.segments.length? this.segments[this.segments.length-1].x + this.segments[this.segments.length-1].length : 0);
+          this.generateSegment(startX);
+        }
+      }
+
+      update(dt, car){
+        this.distance += Math.max(0, car.vx) * dt;
+        this.cameraX = Math.max(this.cameraX, car.x - 150);
+        this.spawnTimer += dt;
+        this.ensureSegments(this.cameraX);
+        // remove old
+        this.rings = this.rings.filter(r => r.x > this.cameraX - 200 && !r._removed);
+        this.obstacles = this.obstacles.filter(o => o.x > this.cameraX - 200 && !o._removed);
+      }
+
+      drawBackground(ctx, camX){
+        // sky already
+        // simple parallax mountains
+        for(let i=0;i<3;i++){
+          const px = - (camX * this.parallax[i]) % (W*1.2);
+          ctx.save(); ctx.globalAlpha = 0.9 - i*0.25;
+          ctx.fillStyle = ['#d1ecff','#c0d7ff','#b6c9ff'][i];
+          for(let k=-1;k<3;k++){
+            const bx = px + k*(W*1.2);
+            ctx.beginPath(); ctx.moveTo(bx, this.groundY - 60 - i*50);
+            ctx.quadraticCurveTo(bx+150, this.groundY - 120 - i*120, bx+300, this.groundY - 40 - i*60);
+            ctx.lineTo(bx+W*2, H); ctx.lineTo(bx, H); ctx.closePath(); ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
+      drawGround(ctx, camX){
+        // ground strip
+        ctx.fillStyle = '#8b5a2b';
+        ctx.fillRect(0, this.groundY, W, H - this.groundY);
+        // decorative lines
+        for(let i=0;i<80;i++){
+          const x = ((i*120 - camX*0.9) % (W+120)) - 120;
+          ctx.fillStyle = '#6b3f20'; ctx.fillRect(x, this.groundY+10, 60, 6);
+        }
+      }
+    }
+
+    // Input handling
+    const input = {left:false, right:false, jump:false, boost:false};
+    window.addEventListener('keydown', e=>{
+      if(e.code==='ArrowLeft') input.left=true;
+      if(e.code==='ArrowRight') input.right=true;
+      if(e.code==='Space') { input.jump = true; e.preventDefault(); }
+      if(e.code==='KeyZ') input.boost=true;
+      if(e.code==='KeyP'){ if(game) game.togglePause(); }
+    });
+    window.addEventListener('keyup', e=>{
+      if(e.code==='ArrowLeft') input.left=false;
+      if(e.code==='ArrowRight') input.right=false;
+      if(e.code==='Space') input.jump=false;
+      if(e.code==='KeyZ') input.boost=false;
+    });
+
+    // touch buttons
+    document.getElementById('leftBtn').addEventListener('pointerdown',()=>input.left=true);
+    document.getElementById('leftBtn').addEventListener('pointerup',()=>input.left=false);
+    document.getElementById('rightBtn').addEventListener('pointerdown',()=>input.right=true);
+    document.getElementById('rightBtn').addEventListener('pointerup',()=>input.right=false);
+    document.getElementById('btnBoost').addEventListener('pointerdown',()=>input.boost=true);
+    document.getElementById('btnBoost').addEventListener('pointerup',()=>input.boost=false);
+
+    // tap to jump on canvas
+    canvas.addEventListener('pointerdown', e=>{ input.jump = true; setTimeout(()=>input.jump=false,120); });
+
+    // main game class
+    class Game{
+      constructor(){
+        this.car = new Car();
+        this.world = new World();
+        this.score = 0; this.best = parseInt(localStorage.getItem('jj_best')||'0');
+        this.running = false; this.paused=false;
+        this.last = performance.now();
+        this.lost = false;
+      }
+      start(){
+        resize();
+        this.car = new Car();
+        this.world = new World();
+        this.score = 0; this.lost = false; this.running = true; startPanel.style.display='none';
+        this.last = performance.now();
+        requestAnimationFrame(this.frame.bind(this));
+      }
+      togglePause(){ this.paused = !this.paused; if(!this.paused){ this.last = performance.now(); requestAnimationFrame(this.frame.bind(this)); } }
+      frame(now){
+        if(!this.running) return;
+        const dt = Math.min(0.05, (now - this.last)/1000); this.last = now;
+        if(!this.paused){
+          this.update(dt);
+          this.render();
+        }
+        if(!this.lost) requestAnimationFrame(this.frame.bind(this));
+      }
+      update(dt){
+        // update car and world
+        this.car.update(dt, input, this.world);
+        // collect rings
+        for(let r of this.world.rings){
+          if(!r.taken && Math.hypot(r.x - this.car.x, r.y - this.car.y) < 50){ r.taken=true; this.score += 1; }
+        }
+        // obstacle collision
+        for(let o of this.world.obstacles){
+          if(Math.abs(o.x - this.car.x) < 40 && (this.car.y + this.car.h/2) > (this.world.groundY - o.h)){
+            // hit
+            this.end();
+          }
+        }
+        // move rings relative to camera
+        // spawn logic: shift world objects left as camera moves
+        const camShift = Math.max(0, this.car.vx) * dt;
+        for(let r of this.world.rings){ r.x -= camShift; }
+        for(let o of this.world.obstacles){ o.x -= camShift; }
+
+        this.world.update(dt, this.car);
+
+        // speed display
+        spdEl.textContent = Math.round(this.car.vx);
+        scoreEl.textContent = this.score;
+      }
+      render(){
+        // clear
+        ctx.clearRect(0,0,W,H);
+        // background
+        this.world.drawBackground(ctx, this.world.cameraX);
+        // ground
+        this.world.drawGround(ctx, this.world.cameraX);
+        // rings
+        for(let r of this.world.rings){ if(r.taken) continue; drawRing(ctx, r.x - this.world.cameraX + 100, r.y, 12); }
+        // obstacles
+        for(let o of this.world.obstacles){ drawObstacle(ctx, o.x - this.world.cameraX + 100, this.world.groundY - o.h/2, o.w, o.h); }
+
+        // car
+        this.car.draw(ctx);
+
+        // HUD boost bar
+        drawBoostBar(ctx, 20, 18, 160, 14, this.world.boostEnergy/this.world.boostMax);
+
+        if(this.lost){ drawCenteredPanel(ctx, 'خسرت! جرِّب مرة تانية', 'لمّا تكون جاهز اضغط ابدأ'); }
+      }
+      end(){
+        this.running = false; this.lost = true; startPanel.style.display='flex';
+        if(this.score > this.best){ this.best = this.score; localStorage.setItem('jj_best', String(this.best)); }
+        bestEl.textContent = this.best;
+      }
+    }
+
+    function drawRing(ctx,x,y,r){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.ellipse(0,0,r,r*0.7,0,0,Math.PI*2); ctx.lineWidth=6; ctx.strokeStyle='#ffde00'; ctx.stroke(); ctx.restore(); }
+    function drawObstacle(ctx,x,y,w,h){ ctx.save(); roundRect(ctx, x - w/2, y - h/2, w, h, 6, '#222'); ctx.restore(); }
+    function drawBoostBar(ctx,x,y,w,h,frac){ ctx.save(); ctx.fillStyle='#fff8'; ctx.fillRect(x,y,w,h); ctx.fillStyle='#ef4b4b'; ctx.fillRect(x+2,y+2, Math.max(0,(w-4)*frac), h-4); ctx.strokeStyle='#0004'; ctx.strokeRect(x,y,w,h); ctx.restore(); }
+    function drawCenteredPanel(ctx, big, small){ ctx.save(); ctx.fillStyle='rgba(255,255,255,0.95)'; ctx.fillRect(W/2-160, H/2-70, 320, 140); ctx.fillStyle='#111'; ctx.font='22px sans-serif'; ctx.textAlign='center'; ctx.fillText(big, W/2, H/2-10); ctx.font='14px sans-serif'; ctx.fillText(small, W/2, H/2+24); ctx.restore(); }
+
+    // Start button events
+    btnStart.addEventListener('click', ()=>{
+      if(!game) game = new Game();
+      game.start();
+    });
+
+    btnHelp.addEventListener('click', ()=>{
+      alert(`التحكم:\n- سطح المكتب: سهم يمين/شمال للحركة، المسافة للقفز، Z للبوست\n- جوال: استخدم الأزرار تحت الشاشة و اضغط على الشاشة للقفز\n\nهدف اللعبة: جمع حلقات (rings) وتجنب العقبات. كل حلقة بتزيد النسبة!\nهاللعبة بسيطة وبتشتغل على المتصفحات كلها.`);
+    });
+
+    // helpers: initial resize and baseline world
+    resize();
+    // show best
+    bestEl.textContent = localStorage.getItem('jj_best')||'0';
+
+    // create initial game instance to show car on canvas
+    game = new Game();
+    // draw a preview frame
+    game.render();
+
+    // responsive canvas sizing using CSS bounds
+    // ensure canvas fills available area
+    function fitCanvasToParent(){
+      const wrap = document.getElementById('gameWrap');
+      const headerH = document.querySelector('header').getBoundingClientRect().height;
+      const footerH = document.querySelector('footer').getBoundingClientRect().height;
+      canvas.style.height = `calc(100vh - ${headerH + footerH}px - 24px)`;
+      canvas.style.width = '100%';
+      resize();
+    }
+    window.addEventListener('load', fitCanvasToParent);
+    window.addEventListener('resize', fitCanvasToParent);
+
+  })();
+  </script>
+</body>
+</html>
